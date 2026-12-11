@@ -11,6 +11,8 @@ export function activity(seq: number, item: {type: string; text?: unknown}): Act
   return { seq, role, text: content.length > 6000 ? content.slice(0, 6000) + "\n[Activity excerpt; remainder omitted]" : content, fingerprint };
 }
 
+const MAX_PENDING_ENTRIES = 150, MAX_PENDING_CHARS = 4_000_000;
+
 export function ingest(session: Session, entries: {seqStart: number; seqEnd: number; timestamp?: string; item: {type: string; text?: unknown}}[]) {
   for (const entry of entries) {
     const next = activity(entry.seqStart, entry.item);
@@ -30,6 +32,14 @@ export function ingest(session: Session, entries: {seqStart: number; seqEnd: num
       session.anchors = anchors.length <= 9 ? anchors : [...anchors.slice(0,3), ...anchors.slice(-6)];
     }
   }
+  // Pending is only cleared by a successful analysis; bound it so failing analysis cannot grow it forever.
+  let bytes = 0, keep = 0;
+  for (let i = session.pending.length - 1; i >= 0 && keep < MAX_PENDING_ENTRIES; i--) {
+    bytes += session.pending[i].text.length;
+    if (keep && bytes > MAX_PENDING_CHARS) break;
+    keep++;
+  }
+  if (keep < session.pending.length) session.pending = session.pending.slice(-keep);
   const keys = Object.keys(session.fingerprints).map(Number).sort((a,b) => b-a);
   for (const key of keys.slice(200)) delete session.fingerprints[String(key)];
 }

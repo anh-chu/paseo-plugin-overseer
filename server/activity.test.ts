@@ -66,3 +66,11 @@ describe("evidence and names", () => {
     expect(genericName("New session")).toBe(true);
   });
 });
+
+it("bounds pending activity, dropping the oldest entries", () => {
+  const current = session();
+  ingest(current, Array.from({length: 400}, (_, i) => ({seqStart: i, seqEnd: i, item: {type: "assistant_message", text: `message ${i}`}})));
+  expect(current.pending).toHaveLength(150);
+  expect(current.pending[0].seq).toBe(250);
+  expect(current.pending.at(-1)!.seq).toBe(399);
+});

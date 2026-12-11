@@ -27,3 +27,12 @@ it("preserves corrupt state and stops rather than silently starting over", async
   await expect(new Store(directory).load()).rejects.toThrow("preserve");
   expect(await readFile(file, "utf8")).toBe("broken");
 });
+it("coalesces bursts of saves into one write holding the latest state", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "overseer-store-")); directories.push(directory);
+  const store = new Store(directory); await store.load();
+  const saves = [store.save()];
+  for (let i = 1; i <= 5; i++) { store.state.dismissed = [`item-${i}`]; saves.push(store.save()); }
+  await Promise.all(saves);
+  expect(JSON.parse(await readFile(join(directory, "state.json"), "utf8")).dismissed).toEqual(["item-5"]);
+  expect(new Set(saves).size).toBe(1);
+});
