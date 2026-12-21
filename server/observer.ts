@@ -11,6 +11,10 @@ import { Store } from "./store";
 import { createHash } from "node:crypto";
 import { sessionKind } from "../shared/brief";
 
+const MAX_PEERS = 12;
+const MAX_WATCHED = 50;
+const WATCH_WINDOW_MS = 7 * 24 * 3600 * 1000;
+
 export class Observer {
   readonly lifetime = new AbortController();
   readonly watched = new Map<string, () => void>();
@@ -167,6 +171,9 @@ export class Observer {
     if (session.lastAutoName && agent.title !== session.lastAutoName) session.nameLocked = true;
     session.title = agent.title ?? "Untitled session";
     if (this.watched.has(agent.id) || this.lifetime.signal.aborted) return;
+    // Idle sessions older than a week keep their saved state but get no live subscription.
+    if (agent.status !== "running" && Date.now() - Date.parse(agent.updatedAt) > WATCH_WINDOW_MS) { this.forget(agent.id); return; }
+    this.evictIdle(agent.id);
     const subscription = this.paseo.agents.ref(agent.id).timeline.subscribe(event => {
       if (event.event.type === "error") {
         session.error = "Live observation disconnected; reconnecting";
@@ -184,6 +191,16 @@ export class Observer {
       this.watched.delete(agent.id);
       this.schedule(agent.id, 10000, () => this.accept(this.agents.get(agent.id) ?? agent));
     });
+  }
+
+  // Keep at most MAX_WATCHED subscriptions: drop the least recently updated idle ones first.
+  private evictIdle(keep: string) {
+    while (this.watched.size >= MAX_WATCHED) {
+      const victim = [...this.watched.keys()].filter(id => id !== keep && this.agents.get(id)?.status !== "running")
+        .sort((a, b) => Date.parse(this.agents.get(a)?.updatedAt ?? "") - Date.parse(this.agents.get(b)?.updatedAt ?? ""))[0];
+      if (!victim) return;
+      this.forget(victim);
+    }
   }
 
   private forget(id: string) {
@@ -268,7 +285,8 @@ export class Observer {
       const epoch = session.epoch;
       const projectId = session.projectId;
       const workspaceId = session.workspaceId;
-      const peers = Object.values(this.store.state.sessions).filter(peer => peer.id !== session.id && peer.projectId === session.projectId && this.watched.has(peer.id));
+      const peers = Object.values(this.store.state.sessions).filter(peer => peer.id !== session.id && peer.projectId === session.projectId && this.watched.has(peer.id))
+        .sort((a, b) => Number(b.workspaceId === workspaceId) - Number(a.workspaceId === workspaceId) || (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "")).slice(0, MAX_PEERS);
       this.busy = session.id;
       this.served.set(session.id, ++this.batchNumber);
       try {
