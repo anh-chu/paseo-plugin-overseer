@@ -201,3 +201,37 @@ it("discards a generated workspace name when another tab arrives during naming",
   await work;
   expect(setTitle).not.toHaveBeenCalled();
 });
+
+it("sends Luna at most 12 peers, same workspace first, then most recently updated", async () => {
+  const {observer, store, refetch, analyze} = await fixture();
+  for (let i = 0; i < 20; i++) {
+    const id = `peer${i}`;
+    store.state.sessions[id] = {...store.state.sessions.one, id, workspaceId: i === 0 ? "workspace" : "elsewhere", updatedAt: new Date(2026, 0, i + 1).toISOString()};
+    observer.watched.set(id, vi.fn());
+  }
+  refetch.mockResolvedValue(page);
+  await observer.sync("one");
+  await vi.waitFor(() => expect(analyze).toHaveBeenCalled());
+  const ids = analyze.mock.calls[0][1].map((peer: {id: string}) => peer.id);
+  expect(ids).toHaveLength(12);
+  expect(ids[0]).toBe("peer0");
+  expect(ids.slice(1)).toEqual(Array.from({length: 11}, (_, i) => `peer${19 - i}`));
+});
+
+it("does not watch idle sessions older than a week and caps live subscriptions at 50", async () => {
+  const {observer, store, api} = await fixture();
+  const subscribe = vi.fn(() => Object.assign(vi.fn(), {ready: Promise.resolve()}));
+  (api as unknown as {agents: {ref: () => unknown}}).agents.ref = () => ({timeline: {subscribe, refetch: vi.fn()}});
+  const o = observer as unknown as {accept(agent: unknown): void; workspaces: Map<string, unknown>};
+  o.workspaces.set("workspace", {id: "workspace", projectId: "project", projectDisplayName: "Sample Store", name: "Reports", title: "Reports"});
+  observer.watched.clear(); observer.settings.projectIds = ["project"];
+  const agent = (id: string, status: string, ageDays: number) => ({id, status, workspaceId: "workspace", title: id, labels: {}, archivedAt: null, internal: false, updatedAt: new Date(Date.now() - ageDays * 86400000).toISOString()});
+  o.accept(agent("old", "idle", 8));
+  o.accept(agent("old-running", "running", 30));
+  expect(observer.watched.has("old")).toBe(false);
+  expect(observer.watched.has("old-running")).toBe(true);
+  for (let i = 0; i < 60; i++) o.accept(agent(`a${i}`, "idle", 1 + i / 100));
+  expect(observer.watched.size).toBe(50);
+  expect(observer.watched.has("old-running")).toBe(true);
+  expect(store.state.sessions.a0).toBeDefined();
+});
